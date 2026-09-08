@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import types
 from unittest.mock import AsyncMock, patch
 
@@ -197,12 +198,28 @@ def test_schema_builds_nested_source_provider_model_combo():
             field_names = {i.name for i in model_option.inputs}
             assert {"size", "resolution", "seconds"} <= field_names
 
+    gemini_text_option = next(o for o in provider_input.options if o.key == "gemini")
+    gemini_text_model_input = gemini_text_option.inputs[0]
+    gemini_text_model_ids = {o.key for o in gemini_text_model_input.options}
+    assert "veo-3.1-fast-generate-preview" in gemini_text_model_ids
+    assert "gemini-omni-flash-preview" in gemini_text_model_ids
+
+    veo_option = next(o for o in gemini_text_model_input.options if o.key == "veo-3.1-fast-generate-preview")
+    veo_field_names = {i.name for i in veo_option.inputs}
+    assert "person_generation" in veo_field_names
+
+    omni_option = next(o for o in gemini_text_model_input.options if o.key == "gemini-omni-flash-preview")
+    omni_field_names = {i.name for i in omni_option.inputs}
+    assert "person_generation" not in omni_field_names
+
     image_provider_input = image_option.inputs[0]
     assert image_provider_input.name == "provider"
     assert [o.key for o in image_provider_input.options] == ["gemini"]
 
     gemini_model_input = image_provider_input.options[0].inputs[0]
     assert gemini_model_input.name == "model"
+    gemini_image_model_ids = {o.key for o in gemini_model_input.options}
+    assert "gemini-omni-flash-preview" not in gemini_image_model_ids
     for model_option in gemini_model_input.options:
         field_names = {i.name for i in model_option.inputs}
         assert {"size", "resolution", "seconds", "reference_image", "person_generation"} <= field_names
@@ -278,6 +295,88 @@ def test_gemini_image_to_video_requires_reference_image():
                 await nodes.APIVideoGenerate.execute(prompt="animate this photo", source=source)
 
         gen_mock.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+class FakeInteractionResponse:
+    def __init__(self, steps):
+        self.steps = steps
+
+
+def _gemini_omni_source(model="gemini-omni-flash-preview", **overrides):
+    settings = {"model": model, "size": "16:9", "resolution": "720", "seconds": 5}
+    settings.update(overrides)
+    return {"source": "text", "provider": {"provider": "gemini", "model": settings}}
+
+
+def test_gemini_omni_uses_interactions_api_not_polling():
+    async def run():
+        interaction_mock = AsyncMock(
+            return_value=FakeInteractionResponse(
+                steps=[
+                    {"type": "user_input", "content": [{"type": "text", "text": "hi"}]},
+                    {
+                        "type": "model_output",
+                        "content": [
+                            {
+                                "type": "video",
+                                "data": base64.b64encode(b"fake-mp4-bytes").decode(),
+                                "mime_type": "video/mp4",
+                            }
+                        ],
+                    },
+                ]
+            )
+        )
+        gen_mock = AsyncMock()
+
+        with patch.object(nodes, "acreate_interaction", interaction_mock), patch.object(
+            nodes, "avideo_generation", gen_mock
+        ):
+            result = await nodes.APIVideoGenerate.execute(
+                prompt="a marble rolling down a track",
+                source=_gemini_omni_source(),
+            )
+
+        gen_mock.assert_not_awaited()
+        interaction_mock.assert_awaited_once()
+        kwargs = interaction_mock.call_args.kwargs
+        assert kwargs["model"] == "gemini/gemini-omni-flash-preview"
+        assert kwargs["input"] == "a marble rolling down a track"
+        assert kwargs["response_format"] == {
+            "type": "video",
+            "aspect_ratio": "16:9",
+            "resolution": "720p",
+        }
+        assert "api_key" not in kwargs
+
+        video = result.args[0]
+        assert isinstance(video, nodes.InputImpl.VideoFromFile)
+        assert video.file_obj.getvalue() == b"fake-mp4-bytes"
+
+    asyncio.run(run())
+
+
+def test_gemini_omni_uri_delivery_raises_clear_error():
+    async def run():
+        interaction_mock = AsyncMock(
+            return_value=FakeInteractionResponse(
+                steps=[
+                    {
+                        "type": "model_output",
+                        "content": [{"type": "video", "uri": "https://example.com/video.mp4"}],
+                    }
+                ]
+            )
+        )
+
+        with patch.object(nodes, "acreate_interaction", interaction_mock):
+            with pytest.raises(RuntimeError, match="uri"):
+                await nodes.APIVideoGenerate.execute(
+                    prompt="anything",
+                    source=_gemini_omni_source(),
+                )
 
     asyncio.run(run())
 

@@ -1,6 +1,6 @@
-from src.models.base import Model
-from src.settings.base import Resolutions, Sizes
-from src.settings.video import VideoSettings, dimensions_string
+from .base import Model
+from ..settings.base import Resolutions, Sizes
+from ..settings.video import VideoSettings, dimensions_string
 
 
 class _SoraModel(Model):

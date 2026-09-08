@@ -1,4 +1,4 @@
-from src.models.openai import _SoraModel
+from .openai import _SoraModel
 
 
 class AzureModel(_SoraModel):

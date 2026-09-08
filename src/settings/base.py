@@ -25,6 +25,7 @@ class Resolutions(str, Enum):
     once; every model's RESOLUTIONS list references these members instead of
     a raw string."""
 
+    _360 = "360"
     _480 = "480"
     _720 = "720"
     _1080 = "1080"

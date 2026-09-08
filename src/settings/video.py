@@ -1,6 +1,6 @@
 from comfy_api.latest import io
 
-from src.settings.base import Resolutions, Settings, Sizes
+from .base import Resolutions, Settings, Sizes
 
 VIDEO_SIZES = [Sizes._21_9, Sizes._16_9, Sizes._4_3, Sizes._1_1, Sizes._3_4, Sizes._9_16]
 VIDEO_RESOLUTIONS = [Resolutions._1K, Resolutions._2K, Resolutions._4K]

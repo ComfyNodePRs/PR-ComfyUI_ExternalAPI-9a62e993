@@ -1,6 +1,6 @@
 from comfy_api.latest import io
 
-from src.settings.base import Resolutions, Settings, Sizes
+from .base import Resolutions, Settings, Sizes
 
 IMAGE_SIZES = [
     Sizes._21_9,

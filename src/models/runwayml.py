@@ -1,8 +1,8 @@
 from comfy_api.latest import io
 
-from src.models.base import Model
-from src.settings.base import Resolutions, Sizes
-from src.settings.video import VideoSettings, dimensions_string
+from .base import Model
+from ..settings.base import Resolutions, Sizes
+from ..settings.video import VideoSettings, dimensions_string
 
 
 class RunwayMLModel(Model):
@@ -20,7 +20,7 @@ class RunwayMLModel(Model):
         return ["gen3a_turbo", "gen4_turbo", "gen4_aleph", "gen4_image", "gen4_image_turbo"]
 
     @classmethod
-    def video_settings_inputs(cls):
+    def video_settings_inputs(cls, model_id: str | None = None):
         return [
             cls.VIDEO_SETTINGS.size_input(),
             cls.VIDEO_SETTINGS.resolution_input(),

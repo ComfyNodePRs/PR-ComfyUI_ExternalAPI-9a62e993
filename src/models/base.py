@@ -13,12 +13,28 @@ class Model:
     VIDEO_SETTINGS = None
 
     @classmethod
+    def uses_interactions_api(cls, model_id: str | None = None) -> bool:
+        """True if this model must be called through litellm's request/response
+        Interactions API (litellm.interactions.acreate) instead of the polling
+        avideo_generation/avideo_status/avideo_content trio. A provider class
+        can cover models that need either (e.g. Gemini's Veo vs. Omni Flash),
+        so this is decided per model_id rather than being a fixed class flag."""
+        return False
+
+    @classmethod
     def list_models(cls) -> list[str]:
         """Return this provider's available model ids for text-to-video."""
         raise NotImplementedError(f"list_models not implemented for {cls.__name__}.")
 
     @classmethod
-    def video_settings_inputs(cls):
+    def image_to_video_model_ids(cls) -> list[str]:
+        """Model ids from list_models() that also support image-to-video.
+        Defaults to all of them; override when only some do (e.g. Gemini's
+        Veo models support it, but its Omni Flash models don't yet)."""
+        return cls.list_models()
+
+    @classmethod
+    def video_settings_inputs(cls, model_id: str | None = None):
         """Build the io.Input list revealed once a specific model is selected."""
         if cls.VIDEO_SETTINGS is None:
             raise NotImplementedError(f"{cls.__name__} does not support video generation.")
@@ -36,7 +52,7 @@ class Model:
         raise NotImplementedError(f"video_kwargs not implemented for {cls.__name__}.")
 
     @classmethod
-    def image_to_video_settings_inputs(cls):
+    def image_to_video_settings_inputs(cls, model_id: str | None = None):
         """Build the io.Input list revealed once a specific model is selected,
         for the image-to-video ('image' source) path. Distinct from
         video_settings_inputs() because providers can genuinely differ here
@@ -49,6 +65,13 @@ class Model:
         tensor) into the litellm avideo_generation kwargs this provider's API
         expects for image-to-video."""
         raise NotImplementedError(f"image_to_video_kwargs not implemented for {cls.__name__}.")
+
+    @classmethod
+    def extract_video_bytes(cls, response) -> bytes:
+        """USES_INTERACTIONS_API providers only: pull the generated video's raw
+        bytes out of the litellm InteractionsAPIResponse returned by
+        litellm.interactions.acreate()."""
+        raise NotImplementedError(f"extract_video_bytes not implemented for {cls.__name__}.")
 
     @staticmethod
     def image_tensor_to_bytesio(image_tensor):
@@ -74,15 +97,20 @@ class Model:
         """Build this provider's DynamicCombo.Option: a nested 'model' combo where
         each model reveals this provider's settings for the given source mode
         ("text" = text-to-video, "image" = image-to-video)."""
-        build_inputs = cls.video_settings_inputs if mode == "text" else cls.image_to_video_settings_inputs
+        if mode == "text":
+            model_ids = cls.list_models()
+            build_inputs = cls.video_settings_inputs
+        else:
+            model_ids = cls.image_to_video_model_ids()
+            build_inputs = cls.image_to_video_settings_inputs
         return io.DynamicCombo.Option(
             cls.PROVIDER,
             [
                 io.DynamicCombo.Input(
                     "model",
                     options=[
-                        io.DynamicCombo.Option(model_id, build_inputs())
-                        for model_id in cls.list_models()
+                        io.DynamicCombo.Option(model_id, build_inputs(model_id))
+                        for model_id in model_ids
                     ],
                 ),
             ],

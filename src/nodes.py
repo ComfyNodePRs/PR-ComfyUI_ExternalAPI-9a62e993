@@ -3,11 +3,12 @@ from io import BytesIO
 
 from comfy_api.latest import ComfyAPI, InputImpl, io
 from litellm import avideo_content, avideo_generation, avideo_status
+from litellm.interactions import acreate as acreate_interaction
 
-from src.models.azure import AzureModel
-from src.models.gemini import GeminiModel
-from src.models.openai import OpenAIModel
-from src.models.runwayml import RunwayMLModel
+from .models.azure import AzureModel
+from .models.gemini import GeminiModel
+from .models.openai import OpenAIModel
+from .models.runwayml import RunwayMLModel
 
 api = ComfyAPI()
 
@@ -125,6 +126,26 @@ class APIVideoGenerate(io.ComfyNode):
             provider_cls = _IMAGE_TO_VIDEO_PROVIDERS_BY_NAME[provider_name]
             extra_kwargs = provider_cls.image_to_video_kwargs(model_id, settings)
         model = f"{provider_name}/{model_id}"
+
+        if provider_cls.uses_interactions_api(model_id):
+            # The Interactions API is a single request/response call with no
+            # status-polling endpoint, so there's no real progress fraction to
+            # report. Tick the bar up by elapsed/timeout while we wait on it,
+            # the same heuristic the polling path below uses between polls,
+            # instead of sitting at 0% and then jumping straight to done.
+            request = asyncio.ensure_future(
+                acreate_interaction(model=model, input=prompt, timeout=timeout, **auth_kwargs, **extra_kwargs)
+            )
+            elapsed = 0.0
+            await api.execution.set_progress(0.0, timeout, node_id=node_id)
+            while not request.done():
+                await asyncio.wait([request], timeout=poll_interval)
+                elapsed = min(elapsed + poll_interval, timeout)
+                await api.execution.set_progress(elapsed, timeout, node_id=node_id)
+            response = await request
+            await api.execution.set_progress(timeout, timeout, node_id=node_id)
+            video_bytes = provider_cls.extract_video_bytes(response)
+            return io.NodeOutput(InputImpl.VideoFromFile(BytesIO(video_bytes)))
 
         op = await avideo_generation(
             model=model, prompt=prompt, timeout=timeout, **auth_kwargs, **extra_kwargs
