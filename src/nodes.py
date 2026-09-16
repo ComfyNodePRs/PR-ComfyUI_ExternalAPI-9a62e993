@@ -2,10 +2,11 @@ import asyncio
 from io import BytesIO
 
 from comfy_api.latest import ComfyAPI, InputImpl, io
-from litellm import avideo_content, avideo_generation, avideo_status
+from litellm import aimage_edit, aimage_generation, avideo_content, avideo_generation, avideo_status
 from litellm.interactions import acreate as acreate_interaction
 
 from .models.azure import AzureModel
+from .models.base import Model
 from .models.gemini import GeminiModel
 from .models.openai import OpenAIModel
 from .models.runwayml import RunwayMLModel
@@ -21,6 +22,12 @@ _PROVIDERS_BY_NAME = {p.PROVIDER: p for p in _PROVIDERS}
 # once they implement image_to_video_settings_inputs()/image_to_video_kwargs().
 _IMAGE_TO_VIDEO_PROVIDERS = [GeminiModel]
 _IMAGE_TO_VIDEO_PROVIDERS_BY_NAME = {p.PROVIDER: p for p in _IMAGE_TO_VIDEO_PROVIDERS}
+
+# Image generation (separate node, below): Gemini only for now (Imagen +
+# Nano Banana). Other providers can be added once they implement
+# list_image_models()/image_settings_inputs()/image_kwargs().
+_IMAGE_PROVIDERS = [GeminiModel]
+_IMAGE_PROVIDERS_BY_NAME = {p.PROVIDER: p for p in _IMAGE_PROVIDERS}
 
 
 class APIVideoGenerate(io.ComfyNode):
@@ -118,6 +125,7 @@ class APIVideoGenerate(io.ComfyNode):
         model_dict = provider_dict["model"]
         model_id = model_dict["model"]
         settings = {k: v for k, v in model_dict.items() if k != "model"}
+        settings["prompt"] = prompt
 
         if source_mode == "text":
             provider_cls = _PROVIDERS_BY_NAME[provider_name]
@@ -133,8 +141,11 @@ class APIVideoGenerate(io.ComfyNode):
             # report. Tick the bar up by elapsed/timeout while we wait on it,
             # the same heuristic the polling path below uses between polls,
             # instead of sitting at 0% and then jumping straight to done.
+            interaction_input = extra_kwargs.pop("input", prompt)
             request = asyncio.ensure_future(
-                acreate_interaction(model=model, input=prompt, timeout=timeout, **auth_kwargs, **extra_kwargs)
+                acreate_interaction(
+                    model=model, input=interaction_input, timeout=timeout, **auth_kwargs, **extra_kwargs
+                )
             )
             elapsed = 0.0
             await api.execution.set_progress(0.0, timeout, node_id=node_id)
@@ -170,4 +181,102 @@ class APIVideoGenerate(io.ComfyNode):
         return io.NodeOutput(InputImpl.VideoFromFile(BytesIO(video_bytes)))
 
 
-NODES = [APIVideoGenerate]
+class APIImageGenerate(io.ComfyNode):
+    """Text-to-image and image-to-image generation via litellm, using the caller's own provider API key (BYOK)."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="APIImageGenerate",
+            display_name="API Image Generate (BYOK)",
+            category="external_api/image",
+            description=(
+                "Generates an image from a text prompt (or a text prompt plus one or more "
+                "reference images) via litellm, using your own provider API key. "
+                "Pick a source, provider, and model to reveal their parameters."
+            ),
+            inputs=[
+                io.String.Input(
+                    "prompt",
+                    multiline=True,
+                    tooltip="Text description of the image to generate.",
+                ),
+                io.DynamicCombo.Input(
+                    "source",
+                    options=[
+                        io.DynamicCombo.Option(
+                            "text",
+                            [
+                                io.DynamicCombo.Input(
+                                    "provider",
+                                    options=[
+                                        p.image_model_combo_option(mode="text") for p in _IMAGE_PROVIDERS
+                                    ],
+                                    tooltip="Image generation provider.",
+                                ),
+                            ],
+                        ),
+                        io.DynamicCombo.Option(
+                            "image",
+                            [
+                                io.DynamicCombo.Input(
+                                    "provider",
+                                    options=[
+                                        p.image_model_combo_option(mode="image") for p in _IMAGE_PROVIDERS
+                                    ],
+                                    tooltip="Image-to-image provider.",
+                                ),
+                            ],
+                        ),
+                    ],
+                    tooltip="Generation source: a text prompt alone, or a text prompt plus reference image(s).",
+                ),
+                io.String.Input(
+                    "api_key",
+                    default="",
+                    optional=True,
+                    tooltip=(
+                        "Overrides the provider's standard env var (e.g. GEMINI_API_KEY) when set. "
+                        "Warning: unlike an env var, this value is saved into the workflow JSON and "
+                        "into output file metadata. Prefer leaving this blank and setting the env "
+                        "var on the ComfyUI server instead."
+                    ),
+                ),
+            ],
+            outputs=[
+                io.Image.Output(),
+            ],
+            hidden=[io.Hidden.unique_id],
+        )
+
+    @classmethod
+    async def execute(cls, prompt, source, api_key=""):
+        auth_kwargs = {"api_key": api_key} if api_key else {}
+
+        source_mode = source["source"]
+        provider_dict = source["provider"]
+        provider_name = provider_dict["provider"]
+        model_dict = provider_dict["model"]
+        model_id = model_dict["model"]
+        settings = {k: v for k, v in model_dict.items() if k != "model"}
+        settings["prompt"] = prompt
+
+        provider_cls = _IMAGE_PROVIDERS_BY_NAME[provider_name]
+        model = f"{provider_name}/{model_id}"
+
+        if source_mode == "text":
+            extra_kwargs = provider_cls.image_kwargs(model_id, settings)
+            response = await aimage_generation(model=model, prompt=prompt, **auth_kwargs, **extra_kwargs)
+        else:
+            extra_kwargs = provider_cls.image_to_image_kwargs(model_id, settings)
+            image = extra_kwargs.pop("image")
+            response = await aimage_edit(
+                model=model, prompt=prompt, image=image, **auth_kwargs, **extra_kwargs
+            )
+
+        image_bytes_list = Model.image_bytes_list_from_response(response)
+        tensor = Model.image_bytes_list_to_tensor(image_bytes_list)
+        return io.NodeOutput(tensor)
+
+
+NODES = [APIVideoGenerate, APIImageGenerate]

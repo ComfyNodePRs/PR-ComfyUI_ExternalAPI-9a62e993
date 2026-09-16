@@ -17,7 +17,10 @@ class RunwayMLModel(Model):
 
     @classmethod
     def list_models(cls) -> list[str]:
-        return ["gen3a_turbo", "gen4_turbo", "gen4_aleph", "gen4_image", "gen4_image_turbo"]
+        # gen4_image/gen4_image_turbo are image models, not video — they don't
+        # belong in this list (see README roadmap: not yet wired up as image
+        # models on the image-generation node either).
+        return ["gen3a_turbo", "gen4_turbo", "gen4_aleph"]
 
     @classmethod
     def video_settings_inputs(cls, model_id: str | None = None):

@@ -33,7 +33,12 @@ def reference_image_input(id="reference_image", optional=True):
     return io.Image.Input(
         id,
         optional=optional,
-        tooltip="Reference image to seed the video. Connect a Load Image node or any other node's IMAGE output.",
+        tooltip=(
+            "Reference image(s) to seed the video. Connect a Load Image node or any other "
+            "node's IMAGE output. Gemini Omni Flash accepts a batch (e.g. via a Batch Images "
+            "node) as multiple reference images, in order; other models (e.g. Veo) accept only "
+            "a single image and will raise a clear error if given a batch of more than one."
+        ),
     )
 
 

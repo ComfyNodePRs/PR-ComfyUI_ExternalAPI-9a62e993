@@ -45,7 +45,7 @@ def _install_fake_comfy_api():
     class Combo(_InputFactory):
         pass
 
-    class Image(_InputFactory):
+    class Image(_InputFactory, _OutputFactory):
         pass
 
     class _DynamicComboOption:

@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import types
+from io import BytesIO
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -19,7 +20,7 @@ def _gemini_source(model="veo-3.1-fast-generate-preview", **overrides):
     settings = {
         "model": model,
         "size": "16:9",
-        "resolution": "1K",
+        "resolution": "720",
         "seconds": 8,
         "person_generation": "allow_all",
     }
@@ -219,15 +220,25 @@ def test_schema_builds_nested_source_provider_model_combo():
     gemini_model_input = image_provider_input.options[0].inputs[0]
     assert gemini_model_input.name == "model"
     gemini_image_model_ids = {o.key for o in gemini_model_input.options}
-    assert "gemini-omni-flash-preview" not in gemini_image_model_ids
-    for model_option in gemini_model_input.options:
-        field_names = {i.name for i in model_option.inputs}
-        assert {"size", "resolution", "seconds", "reference_image", "person_generation"} <= field_names
+    assert "veo-3.1-fast-generate-preview" in gemini_image_model_ids
+    assert "gemini-omni-flash-preview" in gemini_image_model_ids
 
-        person_generation_input = next(
-            i for i in model_option.inputs if i.name == "person_generation"
-        )
-        assert person_generation_input.kwargs["options"] == ["allow_adult"]
+    veo_image_option = next(
+        o for o in gemini_model_input.options if o.key == "veo-3.1-fast-generate-preview"
+    )
+    veo_image_field_names = {i.name for i in veo_image_option.inputs}
+    assert {"size", "resolution", "seconds", "reference_image", "person_generation"} <= veo_image_field_names
+    person_generation_input = next(
+        i for i in veo_image_option.inputs if i.name == "person_generation"
+    )
+    assert person_generation_input.kwargs["options"] == ["allow_adult"]
+
+    omni_image_option = next(
+        o for o in gemini_model_input.options if o.key == "gemini-omni-flash-preview"
+    )
+    omni_image_field_names = {i.name for i in omni_image_option.inputs}
+    assert {"size", "resolution", "seconds", "reference_image"} <= omni_image_field_names
+    assert "person_generation" not in omni_image_field_names
 
 
 def test_gemini_image_to_video_kwargs_mapping():
@@ -245,7 +256,7 @@ def test_gemini_image_to_video_kwargs_mapping():
                 "model": {
                     "model": "veo-3.1-fast-generate-preview",
                     "size": "9:16",
-                    "resolution": "2K",
+                    "resolution": "1080",
                     "seconds": 8,
                     "reference_image": fake_tensor,
                     "person_generation": "allow_adult",
@@ -283,7 +294,7 @@ def test_gemini_image_to_video_requires_reference_image():
                 "model": {
                     "model": "veo-3.1-fast-generate-preview",
                     "size": "9:16",
-                    "resolution": "2K",
+                    "resolution": "1080",
                     "seconds": 8,
                     "person_generation": "allow_adult",
                 },
@@ -377,6 +388,148 @@ def test_gemini_omni_uri_delivery_raises_clear_error():
                     prompt="anything",
                     source=_gemini_omni_source(),
                 )
+
+    asyncio.run(run())
+
+
+def test_gemini_omni_image_to_video_sends_text_and_image_content():
+    async def run():
+        interaction_mock = AsyncMock(
+            return_value=FakeInteractionResponse(
+                steps=[
+                    {
+                        "type": "model_output",
+                        "content": [
+                            {
+                                "type": "video",
+                                "data": base64.b64encode(b"fake-mp4-bytes").decode(),
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        fake_tensor = object()
+        fake_bytesio_content = b"fake-png-bytes"
+
+        source = {
+            "source": "image",
+            "provider": {
+                "provider": "gemini",
+                "model": {
+                    "model": "gemini-omni-flash-preview",
+                    "size": "16:9",
+                    "resolution": "720",
+                    "seconds": 5,
+                    "reference_image": fake_tensor,
+                },
+            },
+        }
+
+        with patch.object(nodes, "acreate_interaction", interaction_mock), patch.object(
+            nodes.GeminiModel,
+            "image_tensor_to_bytesio_list",
+            return_value=[BytesIO(fake_bytesio_content)],
+        ) as tensor_mock:
+            result = await nodes.APIVideoGenerate.execute(
+                prompt="make the person in the photo wave",
+                source=source,
+            )
+
+        tensor_mock.assert_called_once_with(fake_tensor)
+        kwargs = interaction_mock.call_args.kwargs
+        assert kwargs["model"] == "gemini/gemini-omni-flash-preview"
+        assert kwargs["input"] == [
+            {"type": "text", "text": "make the person in the photo wave"},
+            {
+                "type": "image",
+                "data": base64.b64encode(fake_bytesio_content).decode(),
+                "mime_type": "image/png",
+            },
+        ]
+        assert kwargs["response_format"] == {
+            "type": "video",
+            "aspect_ratio": "16:9",
+            "resolution": "720p",
+        }
+
+        video = result.args[0]
+        assert video.file_obj.getvalue() == b"fake-mp4-bytes"
+
+    asyncio.run(run())
+
+
+def test_gemini_omni_image_to_video_sends_one_content_item_per_batched_image():
+    async def run():
+        interaction_mock = AsyncMock(
+            return_value=FakeInteractionResponse(
+                steps=[
+                    {
+                        "type": "model_output",
+                        "content": [{"type": "video", "data": base64.b64encode(b"vid").decode()}],
+                    }
+                ]
+            )
+        )
+        fake_tensor = object()
+        frame_bytes = [b"frame-1", b"frame-2", b"frame-3"]
+
+        source = {
+            "source": "image",
+            "provider": {
+                "provider": "gemini",
+                "model": {
+                    "model": "gemini-omni-flash-preview",
+                    "size": "16:9",
+                    "resolution": "720",
+                    "seconds": 5,
+                    "reference_image": fake_tensor,
+                },
+            },
+        }
+
+        with patch.object(nodes, "acreate_interaction", interaction_mock), patch.object(
+            nodes.GeminiModel,
+            "image_tensor_to_bytesio_list",
+            return_value=[BytesIO(b) for b in frame_bytes],
+        ):
+            await nodes.APIVideoGenerate.execute(prompt="combine these", source=source)
+
+        kwargs = interaction_mock.call_args.kwargs
+        image_items = [item for item in kwargs["input"] if item["type"] == "image"]
+        assert len(image_items) == 3
+        assert [item["data"] for item in image_items] == [
+            base64.b64encode(b).decode() for b in frame_bytes
+        ]
+
+    asyncio.run(run())
+
+
+def test_veo_image_to_video_rejects_batched_reference_image():
+    async def run():
+        gen_mock = AsyncMock()
+
+        fake_tensor = types.SimpleNamespace(shape=(3, 64, 64, 3))
+        source = {
+            "source": "image",
+            "provider": {
+                "provider": "gemini",
+                "model": {
+                    "model": "veo-3.1-fast-generate-preview",
+                    "size": "16:9",
+                    "resolution": "720",
+                    "seconds": 8,
+                    "reference_image": fake_tensor,
+                    "person_generation": "allow_adult",
+                },
+            },
+        }
+
+        with patch.object(nodes, "avideo_generation", gen_mock):
+            with pytest.raises(ValueError, match="single reference image"):
+                await nodes.APIVideoGenerate.execute(prompt="anything", source=source)
+
+        gen_mock.assert_not_awaited()
 
     asyncio.run(run())
 

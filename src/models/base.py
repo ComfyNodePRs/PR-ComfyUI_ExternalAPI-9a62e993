@@ -76,8 +76,20 @@ class Model:
     @staticmethod
     def image_tensor_to_bytesio(image_tensor):
         """Convert a ComfyUI IMAGE tensor ([B, H, W, C] float32 in [0, 1]) into
-        a PNG-encoded BytesIO, for providers whose API needs image bytes/a
-        file-like object (e.g. litellm's avideo_generation input_reference).
+        a single PNG-encoded BytesIO from its first frame, for providers whose
+        API takes exactly one reference image (e.g. litellm's avideo_generation
+        input_reference — Veo only). If the tensor is a batch of more than one
+        image, the rest are silently dropped; callers that accept multiple
+        images should use image_tensor_to_bytesio_list instead."""
+        return Model.image_tensor_to_bytesio_list(image_tensor)[0]
+
+    @staticmethod
+    def image_tensor_to_bytesio_list(image_tensor):
+        """Convert a ComfyUI IMAGE tensor ([B, H, W, C] float32 in [0, 1]) into
+        one PNG-encoded BytesIO per frame in its batch, for providers that
+        accept multiple reference images. A user builds that batch upstream
+        with ComfyUI's own batching nodes (e.g. Batch Images) — this node has
+        no separate multi-image socket.
         Imports are deferred: torch/numpy/PIL are only available inside a real
         ComfyUI install, not in this package's own test environment."""
         from io import BytesIO
@@ -85,12 +97,15 @@ class Model:
         import numpy as np
         from PIL import Image
 
-        frame = image_tensor[0] if image_tensor.ndim == 4 else image_tensor
-        array = (frame.cpu().numpy() * 255).astype(np.uint8)
-        buffer = BytesIO()
-        Image.fromarray(array).save(buffer, format="PNG")
-        buffer.seek(0)
-        return buffer
+        frames = image_tensor if image_tensor.ndim == 4 else image_tensor.unsqueeze(0)
+        buffers = []
+        for frame in frames:
+            array = (frame.cpu().numpy() * 255).astype(np.uint8)
+            buffer = BytesIO()
+            Image.fromarray(array).save(buffer, format="PNG")
+            buffer.seek(0)
+            buffers.append(buffer)
+        return buffers
 
     @classmethod
     def model_combo_option(cls, mode="text"):
@@ -116,14 +131,107 @@ class Model:
             ],
         )
 
-    def image_to_image(self, *args, **kwargs):
-        raise NotImplementedError("image_to_image not implemented for this model.")
+    # --- Image generation (litellm aimage_generation/aimage_edit) ---
+    # Mirrors the video methods above: list_image_models()/image_settings_inputs()/
+    # image_kwargs() for text-to-image, image_to_image_model_ids()/
+    # image_to_image_settings_inputs()/image_to_image_kwargs() for image-to-image.
 
-    def text_to_image(self, *args, **kwargs):
-        raise NotImplementedError("text_to_image not implemented for this model.")
+    @classmethod
+    def list_image_models(cls) -> list[str]:
+        """Return this provider's available model ids for text-to-image."""
+        raise NotImplementedError(f"list_image_models not implemented for {cls.__name__}.")
 
-    def text_to_video(self, *args, **kwargs):
-        raise NotImplementedError("text_to_video not implemented for this model.")
+    @classmethod
+    def image_to_image_model_ids(cls) -> list[str]:
+        """Model ids from list_image_models() that also support image-to-image
+        (a reference image + prompt in, an edited/composed image out). Defaults
+        to all of them; override when only some do."""
+        return cls.list_image_models()
 
-    def text_to_text(self, *args, **kwargs):
-        raise NotImplementedError("text_to_text not implemented for this model.")
+    @classmethod
+    def image_settings_inputs(cls, model_id: str | None = None):
+        """Build the io.Input list revealed once a specific image model is selected."""
+        raise NotImplementedError(f"{cls.__name__} does not support image generation.")
+
+    @classmethod
+    def image_kwargs(cls, model_id: str, settings: dict) -> dict:
+        """Translate the generic settings dict into the litellm aimage_generation
+        kwargs this provider's API expects."""
+        raise NotImplementedError(f"image_kwargs not implemented for {cls.__name__}.")
+
+    @classmethod
+    def image_to_image_settings_inputs(cls, model_id: str | None = None):
+        """Build the io.Input list revealed once a specific model is selected,
+        for the image-to-image ('image' source) path."""
+        raise NotImplementedError(f"{cls.__name__} does not support image-to-image.")
+
+    @classmethod
+    def image_to_image_kwargs(cls, model_id: str, settings: dict) -> dict:
+        """Translate the generic settings dict (including the reference image
+        tensor) into the litellm aimage_edit kwargs this provider's API expects."""
+        raise NotImplementedError(f"image_to_image_kwargs not implemented for {cls.__name__}.")
+
+    @classmethod
+    def image_model_combo_option(cls, mode="text"):
+        """Same as model_combo_option(), for the image-generation node's
+        provider/model DynamicCombo ("text" = text-to-image, "image" = image-to-image)."""
+        if mode == "text":
+            model_ids = cls.list_image_models()
+            build_inputs = cls.image_settings_inputs
+        else:
+            model_ids = cls.image_to_image_model_ids()
+            build_inputs = cls.image_to_image_settings_inputs
+        return io.DynamicCombo.Option(
+            cls.PROVIDER,
+            [
+                io.DynamicCombo.Input(
+                    "model",
+                    options=[
+                        io.DynamicCombo.Option(model_id, build_inputs(model_id))
+                        for model_id in model_ids
+                    ],
+                ),
+            ],
+        )
+
+    @staticmethod
+    def image_bytes_list_from_response(image_response) -> list[bytes]:
+        """Extract raw image bytes from a litellm ImageResponse: base64-decode
+        each item's b64_json, or fetch its url if that's all the provider gave
+        (e.g. RunwayML's image endpoint only returns a hosted url, never b64)."""
+        import base64
+
+        import httpx
+
+        results = []
+        for item in getattr(image_response, "data", None) or []:
+            b64_json = getattr(item, "b64_json", None)
+            if b64_json:
+                results.append(base64.b64decode(b64_json))
+                continue
+            url = getattr(item, "url", None)
+            if url:
+                response = httpx.get(url)
+                response.raise_for_status()
+                results.append(response.content)
+                continue
+            raise RuntimeError("Image response contained neither b64_json nor url data.")
+        return results
+
+    @staticmethod
+    def image_bytes_list_to_tensor(image_bytes_list):
+        """Decode a list of image byte strings (PNG/JPEG/etc) into one batched
+        ComfyUI IMAGE tensor ([B, H, W, C] float32 in [0, 1]).
+        Imports are deferred: torch/numpy/PIL are only available inside a real
+        ComfyUI install, not in this package's own test environment."""
+        from io import BytesIO
+
+        import numpy as np
+        import torch
+        from PIL import Image
+
+        arrays = []
+        for image_bytes in image_bytes_list:
+            image = Image.open(BytesIO(image_bytes)).convert("RGB")
+            arrays.append(np.array(image).astype(np.float32) / 255.0)
+        return torch.from_numpy(np.stack(arrays, axis=0))
