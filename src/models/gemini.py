@@ -42,12 +42,13 @@ IMAGEN_STATIC_MODELS = [
 # "Nano Banana" family: Gemini's own multimodal image models. Support both
 # text-to-image (aimage_generation, ":generateContent") and image-to-image
 # (aimage_edit, also ":generateContent" — Imagen has no edit endpoint at all).
-# Google's naming: gemini-2.5-flash-image = Nano Banana, gemini-3-pro-image-preview
-# = Nano Banana Pro, gemini-3.1-flash-image-preview = Nano Banana 2.
+# Google's naming: gemini-2.5-flash-image = Nano Banana, gemini-3-pro-image
+# = Nano Banana Pro, gemini-3.1-flash-image = Nano Banana 2. Both Pro and 2
+# reached GA in early 2026 and dropped their "-preview" suffix.
 NANO_BANANA_STATIC_MODELS = [
     "gemini-2.5-flash-image",
-    "gemini-3-pro-image-preview",
-    "gemini-3.1-flash-image-preview",
+    "gemini-3-pro-image",
+    "gemini-3.1-flash-image",
 ]
 
 IMAGE_SIZE_OPTIONS = ["1024x1024", "1792x1024", "1024x1792"]
